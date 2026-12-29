@@ -1,0 +1,23 @@
+[package]
+name = "aerosnap11"
+version = "1.0.0"
+edition = "2021"
+license = "MIT"
+description = "Windows 11 Multi-Window & Multi-Monitor Engine for Windows 7 SP1, 8.1, 10 & 11 in pure no_std Rust (~38 KiB): 0px Landscape/Portrait Snap Zones, Top-Edge Drag Bar, Win+Z Flyout, Shared-Edge Split Resize (H+V), Snap Group Raise/Swap, Always-on-Top Pin, and Multi-Topology Lock/DPMS/Sleep Window Memory"
+repository = "https://github.com/saycaphe/AeroSnap11"
+
+[lib]
+name = "aerosnap11_engine"
+path = "src/engine.rs"
+
+[[bin]]
+name = "AeroSnap11"
+path = "src/main.rs"
+test = false
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
