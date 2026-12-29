@@ -11,9 +11,16 @@ $taskName   = "AeroSnap11"
 # 1. Cleanly retire older SnapZones0 / Win10DisplayMemory tasks & processes (now unified into AeroSnap11!)
 Stop-Process -Name "AeroSnap11", "SnapZones0", "Win10DisplayMemory" -Force -ErrorAction SilentlyContinue
 Start-Sleep -Milliseconds 300
+$prevEap = $ErrorActionPreference
+$ErrorActionPreference = "Continue"
 foreach ($oldTask in @("Win10DisplayMemory", "SnapZones0-Win11Engine", "AeroSnap11")) {
-    schtasks /Delete /TN $oldTask /F 2>$null | Out-Null
+    if (Get-Command Unregister-ScheduledTask -ErrorAction SilentlyContinue) {
+        Unregister-ScheduledTask -TaskName $oldTask -Confirm:$false -ErrorAction SilentlyContinue
+    } else {
+        cmd /c "schtasks /Delete /TN $oldTask /F >nul 2>&1"
+    }
 }
+$ErrorActionPreference = $prevEap
 foreach ($oldRun in @("SnapZones0", "AeroSnap11")) {
     Remove-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run" -Name $oldRun -ErrorAction SilentlyContinue
 }
