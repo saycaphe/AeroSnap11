@@ -1,4 +1,4 @@
-name: Build & Publish Free Release (Win7 SP1 / 10 / 11)
+name: Build & Publish Free Release (Win7 SP1 / 8.1 / 10 / 11)
 
 on:
   push:
@@ -7,31 +7,62 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
     runs-on: windows-latest
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
 
-      - name: Run AeroSnap11 geometry, split-resize, group & topology unit tests
+      - name: Run AeroSnap11 unit tests
         run: cargo test --lib
+
+      - name: Run Clippy on engine library
+        run: cargo clippy --lib -- -D warnings
+
+      - name: Run Clippy on release binary
+        run: cargo clippy --release --bin AeroSnap11 -- -D warnings
 
       - name: Build pure no_std AeroSnap11.exe (Win7 SP1 / 8.1 / 10 / 11)
         run: cargo build --release --bin AeroSnap11
 
-      - name: Verify PE subsystem 6.01 & zero Win8+/VCRUNTIME/UCRT static imports
+      - name: Verify PE x64, subsystem 6.01, exact 5 Win7 DLLs & SHA-256 checksums
         shell: pwsh
         run: |
+          $ErrorActionPreference = "Stop"
+          $exe = "target\release\AeroSnap11.exe"
           $dumpbin = Get-ChildItem "C:\Program Files\Microsoft Visual Studio" -Recurse -Filter dumpbin.exe -ErrorAction SilentlyContinue | Where-Object { $_.FullName -match 'Hostx64\\x64' } | Select-Object -First 1
-          $hdr = & $dumpbin.FullName /headers target\release\AeroSnap11.exe | Out-String
-          $imp = & $dumpbin.FullName /imports target\release\AeroSnap11.exe | Out-String
+          if (-not $dumpbin) { throw "dumpbin.exe not found!" }
+          $hdr = & $dumpbin.FullName /headers $exe | Out-String
+          if ($LASTEXITCODE -ne 0) { throw "dumpbin /headers failed" }
+          $impRaw = & $dumpbin.FullName /imports $exe | Out-String
+          if ($LASTEXITCODE -ne 0) { throw "dumpbin /imports failed" }
           Write-Output ($hdr | Select-String "subsystem version|machine")
-          Write-Output $imp
+          if ($hdr -notmatch '8664 machine \(x64\)') { throw "Machine is not x64 (8664)!" }
           if ($hdr -notmatch '6\.01 subsystem version') { throw "Subsystem is not 6.01!" }
-          if ($imp -match 'WaitOnAddress|VCRUNTIME|UCRT|api-ms-win-|wtsapi32') { throw "Win7-incompatible static import detected!" }
+
+          $dlls = @(($impRaw -split "`r?`n") | Where-Object { $_ -match '^\s+[A-Za-z0-9_.-]+\.dll\s*$' } | ForEach-Object { $_.Trim() } | Sort-Object -Unique)
+          Write-Output ("STATIC_DLLS=" + ($dlls -join ", "))
+          $allowed = @("ADVAPI32.dll", "GDI32.dll", "KERNEL32.dll", "SHELL32.dll", "USER32.dll")
+          if ($dlls.Count -ne $allowed.Count) { throw ("Expected exactly 5 Win7 DLLs, got $($dlls.Count): " + ($dlls -join ", ")) }
+          foreach ($d in $dlls) {
+            if ($allowed -notcontains $d) { throw "Unexpected static DLL import: $d" }
+          }
+          if ($impRaw -match 'WaitOnAddress|SetProcessDpiAwarenessContext|GetDpiForWindow|GetDpiForMonitor|SetThreadDpiAwarenessContext') {
+            throw "Win8+/Win10+ static API import detected in Win7-compatible binary!"
+          }
+
+          $files = @($exe, "HUONG-DAN-SU-DUNG.md", "USER-GUIDE.md", "LICENSE", "install-system.ps1", "uninstall-system.ps1")
+          $sums = foreach ($f in $files) {
+            $h = (Get-FileHash -Path $f -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$h  $(Split-Path -Leaf $f)"
+          }
+          $sums | Set-Content -Path "SHA256SUMS.txt" -Encoding ASCII
+          Get-Content "SHA256SUMS.txt"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -40,19 +71,50 @@ jobs:
             target/release/AeroSnap11.exe
             HUONG-DAN-SU-DUNG.md
             USER-GUIDE.md
+            LICENSE
             install-system.ps1
             uninstall-system.ps1
+            SHA256SUMS.txt
 
-      - name: Publish free AeroSnap11.exe download to GitHub Release on tag push
-        if: startsWith(github.ref, 'refs/tags/v')
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: AeroSnap11-win64
+          path: release-assets
+
+      - name: Publish GitHub Release with LICENSE & SHA256SUMS
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
         shell: pwsh
         run: |
+          $ErrorActionPreference = "Stop"
           $tag = $env:GITHUB_REF_NAME
-          gh release view $tag 2>$null
+          $repo = $env:GH_REPO
+          $assets = @(
+            "release-assets/target/release/AeroSnap11.exe",
+            "release-assets/HUONG-DAN-SU-DUNG.md",
+            "release-assets/USER-GUIDE.md",
+            "release-assets/LICENSE",
+            "release-assets/install-system.ps1",
+            "release-assets/uninstall-system.ps1",
+            "release-assets/SHA256SUMS.txt"
+          )
+          $isPre = $tag -match '-(alpha|beta|rc)'
+          gh release view $tag --repo $repo 2>$null
           if ($LASTEXITCODE -ne 0) {
-            gh release create $tag target/release/AeroSnap11.exe HUONG-DAN-SU-DUNG.md USER-GUIDE.md install-system.ps1 uninstall-system.ps1 --title "AeroSnap11 $tag — Free Win11 Window Engine for Win7 SP1 / 10 / 11" --generate-notes
+            if ($isPre) {
+              gh release create $tag @assets --repo $repo --prerelease --title "AeroSnap11 $tag (Beta Pre-Release)" --generate-notes
+            } else {
+              gh release create $tag @assets --repo $repo --title "AeroSnap11 $tag — Win11-Inspired Window Engine (Win7 SP1 / 8.1 / 10 / 11)" --generate-notes
+            }
+            if ($LASTEXITCODE -ne 0) { throw "gh release create failed with exit $LASTEXITCODE" }
           } else {
-            gh release upload $tag target/release/AeroSnap11.exe HUONG-DAN-SU-DUNG.md USER-GUIDE.md install-system.ps1 uninstall-system.ps1 --clobber
+            throw "Release $tag already exists on $repo; create a new version tag instead of overwriting published binaries."
           }
